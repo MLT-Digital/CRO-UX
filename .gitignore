@@ -1,0 +1,4 @@
+.DS_Store
+# Client reports hold confidential client analytics: keep on SharePoint, never in git
+Client Friendly Reports/*
+!Client Friendly Reports/REPORT_DATA_LOCK_CHECKLIST.md

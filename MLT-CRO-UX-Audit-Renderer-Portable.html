@@ -1020,9 +1020,33 @@
         el.textContent = isBlank(value) ? (fallback || '') : String(value);
       }
 
+      function pushUnique(list, message) {
+        if (!list || isBlank(message)) return;
+        if (list.indexOf(message) === -1) list.push(message);
+      }
+
       function hideSection(id) {
         var el = byId(id);
         if (el) el.classList.add('hidden');
+      }
+
+      function showSection(id) {
+        var el = byId(id);
+        if (el) el.classList.remove('hidden');
+      }
+
+      function resetSections() {
+        [
+          'section-summary',
+          'section-benchmark-sliders',
+          'section-baseline',
+          'section-pages',
+          'section-source-mix',
+          'section-insights',
+          'section-tracking',
+          'section-recommendations',
+          'section-annual-plan'
+        ].forEach(showSection);
       }
 
       function renderTable(columns, rows) {
@@ -1151,6 +1175,15 @@
         return 'Medium';
       }
 
+      function normalizeBenchmarkId(value) {
+        var cleaned = String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+        if (cleaned === 'convertexistingtraffic') return 'convert_existing_traffic';
+        if (cleaned === 'journeyfriction') return 'journey_friction';
+        if (cleaned === 'trustauthority') return 'trust_authority';
+        if (cleaned === 'trackingdataquality') return 'tracking_data_quality';
+        return String(value || '').toLowerCase();
+      }
+
       function benchmarkBandClass(score) {
         if (score <= 39) return 'band-red';
         if (score <= 69) return 'band-amber';
@@ -1165,22 +1198,35 @@
         return { label: 'Trend: Flat 0', className: 'trend-flat' };
       }
 
-      function normalizeBenchmarkItems(items) {
+      function normalizeBenchmarkItems(items, repairs) {
         var list = asArray(items);
         if (!list.length) return [];
 
         var byId = {};
         list.forEach(function (item) {
           if (!item || isBlank(item.id)) return;
-          byId[String(item.id).toLowerCase()] = item;
+          var normalizedId = normalizeBenchmarkId(item.id);
+          if (String(item.id).toLowerCase() !== normalizedId) {
+            pushUnique(repairs, 'Normalised benchmark id "' + item.id + '" to "' + normalizedId + '".');
+          }
+          if (item.target_next_quarter == null && item.targetnextquarter != null) {
+            pushUnique(repairs, 'Accepted benchmark key "targetnextquarter" as "target_next_quarter".');
+          }
+          if (item.previous_score == null && item.previousscore != null) {
+            pushUnique(repairs, 'Accepted benchmark key "previousscore" as "previous_score".');
+          }
+          if (isBlank(item.confidence_note) && !isBlank(item.confidencenote)) {
+            pushUnique(repairs, 'Accepted benchmark key "confidencenote" as "confidence_note".');
+          }
+          byId[normalizedId] = item;
         });
 
         return BENCHMARK_ORDER.map(function (definition) {
           var source = byId[definition.id] || {};
           var score = toBoundedScore(source.score, 0);
-          var target = toBoundedScore(source.target_next_quarter, score);
-          var previous = toNullableScore(source.previous_score);
-          var confidenceNote = !isBlank(source.confidence_note) ? String(source.confidence_note) : '';
+          var target = toBoundedScore(source.target_next_quarter != null ? source.target_next_quarter : source.targetnextquarter, score);
+          var previous = toNullableScore(source.previous_score != null ? source.previous_score : source.previousscore);
+          var confidenceNote = !isBlank(source.confidence_note) ? String(source.confidence_note) : (!isBlank(source.confidencenote) ? String(source.confidencenote) : '');
           if (previous == null && isBlank(confidenceNote)) confidenceNote = BENCHMARK_DEFAULT_NOTE;
 
           return {
@@ -1196,7 +1242,7 @@
         });
       }
 
-      function normalize(raw) {
+      function normalize(raw, repairs) {
         var data = raw && typeof raw === 'object' ? raw : {};
         var meta = data.meta || {};
         var executive = data.executivesummary || data.executive_summary || {};
@@ -1208,14 +1254,35 @@
         var trackingTable = tracking.eventstable || tracking.events_table || {};
         var recommendations = data.recommendations || {};
 
+        if (data.executive_summary && !data.executivesummary) {
+          pushUnique(repairs, 'Accepted top-level key "executive_summary" as "executivesummary".');
+        }
+        if (data.source_mix && !data.sourcemix) {
+          pushUnique(repairs, 'Accepted top-level key "source_mix" as "sourcemix".');
+        }
+        if (data.behaviour_insights && !data.behaviourinsights) {
+          pushUnique(repairs, 'Accepted top-level key "behaviour_insights" as "behaviourinsights".');
+        }
+        if (data.annual_plan && !data.annualplan) {
+          pushUnique(repairs, 'Accepted top-level key "annual_plan" as "annualplan".');
+        }
+        if (data.benchmark_sliders && !data.benchmarksliders) {
+          pushUnique(repairs, 'Accepted top-level key "benchmark_sliders" as "benchmarksliders".');
+        }
+        if (tracking.events_table && !tracking.eventstable) {
+          pushUnique(repairs, 'Accepted tracking key "events_table" as "eventstable".');
+        }
+
         var out = {
           meta: {
             clientname: meta.clientname || meta.client_name || '',
             analysisperiod: meta.analysisperiod || meta.analysis_period || '',
             generateddate: meta.generateddate || meta.generated_date || '',
             logopath: meta.logopath || meta.logo_path || '',
-            datasources: asArray(meta.datasources || meta.data_sources),
-            hide_dev_note: meta.hide_dev_note === true
+            datasources: Array.isArray(meta.datasources || meta.data_sources)
+              ? asArray(meta.datasources || meta.data_sources)
+              : (isBlank(meta.datasources || meta.data_sources) ? [] : [String(meta.datasources || meta.data_sources)]),
+            hide_dev_note: meta.hide_dev_note === true || meta.hidedevnote === true
           },
           executivesummary: executive,
           baseline: data.baseline || {},
@@ -1224,7 +1291,7 @@
           behaviourinsights: asArray(insights),
           benchmarksliders: {
             intro: benchmarkSliders.intro || '',
-            items: normalizeBenchmarkItems(benchmarkSliders.items)
+            items: normalizeBenchmarkItems(benchmarkSliders.items, repairs)
           },
           tracking: {
             intro: tracking.intro || '',
@@ -1245,7 +1312,153 @@
         out.executivesummary.kpis = cards;
         out.executivesummary.kpi_cols = cards.length <= 1 ? 1 : (cards.length === 2 ? 2 : 3);
 
+        if (meta.client_name && !meta.clientname) {
+          pushUnique(repairs, 'Accepted meta key "client_name" as "clientname".');
+        }
+        if (meta.analysis_period && !meta.analysisperiod) {
+          pushUnique(repairs, 'Accepted meta key "analysis_period" as "analysisperiod".');
+        }
+        if (meta.generated_date && !meta.generateddate) {
+          pushUnique(repairs, 'Accepted meta key "generated_date" as "generateddate".');
+        }
+        if (meta.logo_path && !meta.logopath) {
+          pushUnique(repairs, 'Accepted meta key "logo_path" as "logopath".');
+        }
+        if (meta.data_sources && !meta.datasources) {
+          pushUnique(repairs, 'Accepted meta key "data_sources" as "datasources".');
+        }
+        if (typeof (meta.datasources || meta.data_sources) === 'string') {
+          pushUnique(repairs, 'Wrapped meta.datasources string in an array.');
+        }
+        if (meta.hidedevnote === true && meta.hide_dev_note !== true) {
+          pushUnique(repairs, 'Accepted meta key "hidedevnote" as "hide_dev_note".');
+        }
+
         return out;
+      }
+
+      function findMetricValue(rows, patterns, exclusions) {
+        var safeRows = asArray(rows);
+        for (var i = 0; i < safeRows.length; i += 1) {
+          var row = safeRows[i];
+          if (!Array.isArray(row) || !row.length) continue;
+          var label = String(row[0] == null ? '' : row[0]);
+          var lower = label.toLowerCase();
+          var blocked = asArray(exclusions).some(function (pattern) { return pattern.test(lower); });
+          if (blocked) continue;
+          var matched = asArray(patterns).some(function (pattern) { return pattern.test(lower); });
+          if (!matched) continue;
+          var value = parseMetricNumber(row[1]);
+          if (value != null) return value;
+        }
+        return null;
+      }
+
+      function parseMetricNumber(value) {
+        if (typeof value === 'number' && isFinite(value)) return value;
+        var text = value == null ? '' : String(value);
+        var match = text.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+        return match ? Number(match[0]) : null;
+      }
+
+      function parsePercentNumber(value) {
+        if (typeof value === 'number' && isFinite(value)) return value;
+        var text = value == null ? '' : String(value);
+        var match = text.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+        return match ? Number(match[0]) : null;
+      }
+
+      function isTotalSessionLabel(label) {
+        var lower = String(label || '').toLowerCase();
+        if (!/session/.test(lower)) return false;
+        if (/(mobile|desktop|tablet|device|share|engaged|per session|pages per session|active time|quick back|dead click|rage click|bot|browser)/.test(lower)) {
+          return false;
+        }
+        return /(^ga4 sessions$|^total sessions$|^site sessions$|^sessions$|sessions (ga4)|total site sessions)/.test(lower);
+      }
+
+      function validateMetricIntegrity(data) {
+        var errors = [];
+        var tables = asArray(data.baseline && data.baseline.tables);
+        var baselineRows = [];
+        tables.forEach(function (table) {
+          baselineRows = baselineRows.concat(asArray(table && table.rows));
+        });
+        var trackingRows = asArray(data.tracking && data.tracking.eventstable && data.tracking.eventstable.rows);
+        var allRows = baselineRows.concat(trackingRows);
+        var total = findMetricValue(allRows, [/raw leads/, /enquiries recorded/, /^enquiries$/, /tracked enquiries/, /total enquiries/], [/key event/, /smart event/, /contact us/, /submit form/, /phone call event/, /contact form event/]);
+        var calls = findMetricValue(allRows, [/^callrail calls/, /^calls$/, /calls (derived)/, /call enquiries/], [/event/, /mobile tel click/, /infinity/]);
+        var forms = findMetricValue(allRows, [/^callrail forms/, /^forms$/, /form enquiries/], [/event/, /submit form/, /contact form event/]);
+        var sessions = findMetricValue(allRows, [/^ga4 sessions$/, /^total sessions$/, /^site sessions$/, /^sessions$/], [/engaged/, /per session/, /mobile/, /desktop/, /tablet/, /unique/, /bot/, /active time/]);
+
+        if (total != null && calls != null && forms != null) {
+          var components = calls + forms;
+          if (Math.abs(total - components) > 1) {
+            errors.push('Headline enquiry total does not reconcile with calls + forms for the same imported report data. Expected approximately ' + components + ' from components, found ' + total + '.');
+          }
+        }
+
+        var kpis = asArray(data.executivesummary && data.executivesummary.kpis);
+        var headlineKpi = null;
+        var rate = null;
+        for (var i = 0; i < kpis.length; i += 1) {
+          var card = kpis[i] || {};
+          var label = String(card.label || '').toLowerCase();
+          if (headlineKpi == null && /(enquiries|leads)/.test(label) && !/(rate|score)/.test(label)) {
+            headlineKpi = parseMetricNumber(card.value);
+          }
+          if (sessions == null && isTotalSessionLabel(label)) {
+            sessions = parseMetricNumber(card.value);
+          }
+          if (rate == null && /(conversion rate|enquiry rate|submission rate)/.test(label)) {
+            rate = parsePercentNumber(card.value);
+          }
+        }
+
+        if (headlineKpi != null && total != null && Math.abs(headlineKpi - total) > 1) {
+          errors.push('Headline KPI value does not match the supporting baseline or tracking total for the imported report data.');
+        }
+
+        if (rate != null && total != null && sessions != null && sessions > 0) {
+          var expectedRate = (total / sessions) * 100;
+          if (Math.abs(rate - expectedRate) > 0.25) {
+            errors.push('Headline rate does not match the imported enquiry total and session count. Expected approximately ' + expectedRate.toFixed(1) + '%, found ' + rate.toFixed(1) + '%.');
+          }
+        }
+
+        return errors;
+      }
+
+      function validateNormalizedReport(data) {
+        var errors = [];
+        var benchmarkItems = asArray(data.benchmarksliders && data.benchmarksliders.items);
+        var benchmarkIds = benchmarkItems.map(function (item) { return item && item.id; });
+        var quarterItems = asArray(data.annualplan && data.annualplan.quarters);
+        var quarterLabels = quarterItems.map(function (item) { return item && item.quarter; });
+        var trackingTable = (data.tracking && data.tracking.eventstable) || {};
+
+        if (!data || typeof data !== 'object') errors.push('`Report payload is not a JSON object.');
+        if (!asArray(data.executivesummary && data.executivesummary.kpis).length) errors.push('`executivesummary.kpis` is missing or empty.');
+        if (benchmarkItems.length !== 4) errors.push('`benchmarksliders.items` must contain exactly 4 items.');
+        if (benchmarkIds.join('|') !== 'convert_existing_traffic|journey_friction|trust_authority|tracking_data_quality') {
+          errors.push('`benchmarksliders.items` must use the 4 fixed benchmark ids in the correct order.');
+        }
+        if (!asArray(data.baseline && data.baseline.tables).length) errors.push('`baseline.tables` is missing or empty.');
+        if (!asArray(data.toppages).length) errors.push('`toppages` is missing or empty.');
+        if (!asArray(data.sourcemix && data.sourcemix.columns).length || !asArray(data.sourcemix && data.sourcemix.rows).length) {
+          errors.push('`sourcemix` must include table columns and at least one row.');
+        }
+        if (!asArray(data.behaviourinsights).length) errors.push('`behaviourinsights` is missing or empty.');
+        if (!asArray(trackingTable.columns).length || !asArray(trackingTable.rows).length) {
+          errors.push('`tracking.eventstable` must include columns and at least one row.');
+        }
+        if (!asArray(data.recommendations && data.recommendations.rows).length) errors.push('`recommendations.rows` is missing or empty.');
+        if (quarterItems.length !== 4) errors.push('`annualplan.quarters` must contain exactly Q1, Q2, Q3, and Q4.');
+        if (quarterLabels.join('|') !== 'Q1|Q2|Q3|Q4') {
+          errors.push('`annualplan.quarters` must be ordered as Q1, Q2, Q3, Q4.');
+        }
+
+        return errors.concat(validateMetricIntegrity(data));
       }
 
       function parseData() {
@@ -1273,6 +1486,7 @@
       }
 
       function render(data) {
+        resetSections();
         var meta = data.meta || {};
         var clientName = !isBlank(meta.clientname) ? String(meta.clientname) : 'Client Name';
         setText('report-title', clientName + ' – CRO & UX Audit', 'Client Name – CRO & UX Audit');
@@ -1552,6 +1766,19 @@
         el.style.color = isError ? '#b02929' : '#6f6876';
       }
 
+      function setDevNoteState(title, items, isError) {
+        var note = byId('dev-note');
+        if (!note) return;
+        var list = asArray(items).filter(function (item) { return !isBlank(item); });
+        if (!title && !list.length) {
+          note.classList.add('hidden');
+          return;
+        }
+        note.classList.remove('hidden');
+        note.innerHTML = '<strong>' + escapeHtml(title || 'Import notes') + '</strong>' + (list.length ? renderList(list) : '');
+        note.style.borderColor = isError ? 'rgba(176, 41, 41, 0.22)' : 'rgba(108, 94, 125, 0.16)';
+      }
+
       window.triggerJsonImport = function triggerJsonImport() {
         var input = byId('json-file-input');
         if (input) input.click();
@@ -1565,19 +1792,32 @@
         reader.onload = function (e) {
           try {
             var raw = JSON.parse(String(e.target && e.target.result || '{}'));
-            var normalized = normalize(raw);
+            var repairs = [];
+            var normalized = normalize(raw, repairs);
+            var errors = validateNormalizedReport(normalized);
+            if (errors.length) {
+              setImportStatus('Import blocked: schema validation failed.', true);
+              setDevNoteState('Import blocked: the file is still not valid for the renderer.', errors, true);
+              return;
+            }
             render(normalized);
-            var devNote = byId('dev-note');
-            if (devNote) devNote.classList.add('hidden');
-            setImportStatus('Loaded: ' + file.name, false);
+            if (repairs.length) {
+              setImportStatus('Loaded with schema repairs: ' + file.name + ' (' + repairs.length + ')', false);
+              setDevNoteState('Schema repairs applied during import', repairs, false);
+            } else {
+              setImportStatus('Loaded: ' + file.name + ' (schema valid)', false);
+              setDevNoteState('', [], false);
+            }
           } catch (err) {
             setImportStatus('Invalid JSON: ' + err.message, true);
+            setDevNoteState('Import blocked: invalid JSON.', [err.message], true);
           } finally {
             input.value = '';
           }
         };
         reader.onerror = function () {
           setImportStatus('Unable to read selected file.', true);
+          setDevNoteState('Import blocked: file read error.', ['The selected file could not be read by the browser.'], true);
           input.value = '';
         };
         reader.readAsText(file);
